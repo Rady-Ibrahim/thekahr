@@ -10,7 +10,6 @@ use App\Models\EmployeePoint;
 use App\Models\Incentive;
 use App\Models\Salary;
 use App\Services\SalaryBreakdownService;
-use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -24,9 +23,6 @@ class FinancialController
      */
     private function loadEmployeeFinancials(Employee $employee, int $month, int $year): array
     {
-        $monthStart = Carbon::createFromDate($year, $month, 1)->startOfMonth();
-        $monthEnd = $monthStart->copy()->endOfMonth();
-
         $salary = Salary::with('components')
             ->where('employee_id', $employee->id)
             ->where('month', $month)
@@ -57,10 +53,7 @@ class FinancialController
 
         $allowances = Allowance::where('employee_id', $employee->id)
             ->where('status', 'active')
-            ->where('start_date', '<=', $monthEnd)
-            ->where(function ($q) use ($monthStart) {
-                $q->whereNull('end_date')->orWhere('end_date', '>=', $monthStart);
-            })
+            ->forMonth($month, $year)
             ->orderByDesc('start_date')
             ->get()
             ->map(fn($a) => [

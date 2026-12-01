@@ -159,29 +159,34 @@ async function openEditModal(id) {
     document.getElementById('df_year').value=d.year;
     document.getElementById('df_reason').value=d.reason??'';
 }
+function deductionResultMessage(response, fallback) {
+    if (!response.salary) return response.message || fallback;
+    const net = Number(response.salary.net_salary).toLocaleString('ar-EG', {minimumFractionDigits: 2});
+    return `${response.message || fallback} — صافي الراتب بعد التحديث: ${net} ج.م`;
+}
 async function saveDeduction() {
     const id=document.getElementById('dedId').value;
     const data=Object.fromEntries(new FormData(document.getElementById('dedForm')));
     data.amount=parseFloat(data.amount); data.month=parseInt(data.month); data.year=parseInt(data.year); data.employee_id=parseInt(data.employee_id);
     const r=await apiFetch(id?`/deductions/${id}`:'/deductions',{method:id?'PUT':'POST',body:JSON.stringify(data)});
-    if(r.success){bootstrap.Modal.getInstance(document.getElementById('dedModal')).hide();showAlert(id?'تم التحديث':'تم الإضافة');loadDeductions(dedPage);}
+    if(r.success){bootstrap.Modal.getInstance(document.getElementById('dedModal')).hide();showAlert(deductionResultMessage(r,id?'تم التحديث':'تم الإضافة'));loadDeductions(dedPage);}
     else showAlert(r.message||'فشل الحفظ','danger');
 }
 async function approveDed(id) {
     const r=await apiFetch(`/deductions/${id}/approve`,{method:'POST'});
-    if(r.success){showAlert('تم الاعتماد');loadDeductions(dedPage);}else showAlert(r.message,'danger');
+    if(r.success){showAlert(deductionResultMessage(r,'تم الاعتماد'));loadDeductions(dedPage);}else showAlert(r.message,'danger');
 }
 async function rejectDed(id) {
     const reason=prompt('سبب الرفض:'); if(!reason) return;
     const r=await apiFetch(`/deductions/${id}/reject`,{method:'POST',body:JSON.stringify({reason})});
-    if(r.success){showAlert('تم الرفض','warning');loadDeductions(dedPage);}else showAlert(r.message,'danger');
+    if(r.success){showAlert(deductionResultMessage(r,'تم الرفض'),'warning');loadDeductions(dedPage);}else showAlert(r.message,'danger');
 }
 function confirmDelete(id) { dedDeleteId=id; new bootstrap.Modal(document.getElementById('dedDeleteModal')).show(); }
 document.getElementById('dedDeleteBtn').addEventListener('click', async()=>{
     if(!dedDeleteId) return;
     const r=await apiFetch(`/deductions/${dedDeleteId}`,{method:'DELETE'});
     bootstrap.Modal.getInstance(document.getElementById('dedDeleteModal')).hide();
-    if(r.success){showAlert('تم الحذف');loadDeductions(dedPage);}else showAlert(r.message,'danger');
+    if(r.success){showAlert(deductionResultMessage(r,'تم الحذف'));loadDeductions(dedPage);}else showAlert(r.message,'danger');
     dedDeleteId=null;
 });
 function resetDedFilter() {

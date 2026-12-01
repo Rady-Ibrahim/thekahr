@@ -251,6 +251,7 @@ Route::middleware(['auth:sanctum', 'auto.close.attendance'])->group(function () 
         Route::post('/employee/{empId}/calculate', [SalaryController::class, 'calculateSingle']);
         Route::get('/',                        [SalaryController::class, 'index']);
         Route::get('/{id}',                    [SalaryController::class, 'show']);
+        Route::post('/{id}/recalculate',        [SalaryController::class, 'recalculate']);
         Route::post('/{id}/approve',           [SalaryController::class, 'approve']);
         Route::post('/{id}/pay',               [SalaryController::class, 'pay']);
     });

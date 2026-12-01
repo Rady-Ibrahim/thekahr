@@ -39,6 +39,7 @@
                 <select id="salStatus" class="form-select">
                     <option value="">الكل</option>
                     <option value="draft">مسودة</option>
+                    <option value="pending_approval">قيد الاعتماد</option>
                     <option value="approved">معتمدة</option>
                     <option value="paid">مدفوعة</option>
                 </select>
@@ -113,8 +114,8 @@
 @push('scripts')
 <script>
 let selectedSalaries = new Set();
-const salBadge = { draft:'badge-draft', approved:'badge-approved', paid:'badge-active' };
-const salLabel = { draft:'مسودة', approved:'معتمدة', paid:'مدفوعة' };
+const salBadge = { draft:'badge-draft', pending_approval:'badge-pending', approved:'badge-approved', paid:'badge-active' };
+const salLabel = { draft:'مسودة', pending_approval:'قيد الاعتماد', approved:'معتمدة', paid:'مدفوعة' };
 const attBadge = { present:'badge-active', absent:'badge-rejected', late:'badge-pending', on_leave:'badge-approved' };
 const attLabel = { present:'حاضر', absent:'غائب', late:'متأخر', early_leave:'انصراف مبكر', on_leave:'إجازة', excused:'معذور' };
 const deductionLabels = {
@@ -180,8 +181,9 @@ async function loadSalaries(page = 1) {
             <td>
                 <div class="d-flex gap-1">
                     <button class="btn btn-sm btn-outline-primary" onclick="viewSalary(${s.id})" title="التفاصيل"><i class="fas fa-eye"></i></button>
-                    ${s.status === 'draft' ? `<button class="btn btn-sm btn-outline-success" onclick="approveSalary(${s.id})" title="اعتماد"><i class="fas fa-check"></i></button>` : ''}
+                    ${['draft', 'pending_approval'].includes(s.status) ? `<button class="btn btn-sm btn-outline-success" onclick="approveSalary(${s.id})" title="اعتماد"><i class="fas fa-check"></i></button>` : ''}
                     ${s.status === 'approved' ? `<button class="btn btn-sm btn-outline-primary" onclick="paySalary(${s.id})" title="صرف"><i class="fas fa-money-bill"></i></button>` : ''}
+                    ${['draft', 'pending_approval', 'approved'].includes(s.status) && !s.payment_date ? `<button class="btn btn-sm btn-outline-warning" onclick="recalculateSalary(${s.id})" title="إعادة الحساب من مصادر الراتب الحالية"><i class="fas fa-rotate"></i></button>` : ''}
                 </div>
             </td>
         </tr>`;
@@ -224,6 +226,18 @@ async function paySalary(id) {
     const r = await apiFetch(`/salaries/${id}/pay`, { method: 'POST' });
     if (r.success) { showAlert('تم صرف الراتب'); loadSalaries(); }
     else showAlert(r.message, 'danger');
+}
+
+async function recalculateSalary(id) {
+    if (!confirm('سيعاد احتساب الراتب من بيانات البدلات والحوافز والخصومات والحضور والنقاط والسلف الحالية، وسيعود كمسودة تحتاج اعتماداً جديداً. هل تريد المتابعة؟')) return;
+    const r = await apiFetch(`/salaries/${id}/recalculate`, { method: 'POST' });
+    if (r.success) {
+        showAlert(r.message);
+        loadSalaries();
+        loadSummary();
+    } else {
+        showAlert(r.message || 'فشل إعادة احتساب الراتب', 'danger');
+    }
 }
 
 function salaryModal() {

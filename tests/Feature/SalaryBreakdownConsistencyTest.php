@@ -14,6 +14,7 @@ use App\Services\SalaryBreakdownService;
 use App\Services\SalaryCalculationService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
+use Illuminate\Http\Request;
 use Tests\TestCase;
 
 /**
@@ -162,6 +163,108 @@ class SalaryBreakdownConsistencyTest extends TestCase
         );
     }
 
+    public function test_recalculating_an_approved_salary_refreshes_it_as_a_draft(): void
+    {
+        $employee = $this->makeEmployee(5000);
+        $service = app(SalaryCalculationService::class);
+        $salary = $service->calculate($employee, self::MONTH, self::YEAR);
+        $salary->update(['status' => 'approved', 'approved_by_id' => $employee->id, 'approval_notes' => 'اعتماد سابق']);
+
+        Deduction::create([
+            'employee_id' => $employee->id,
+            'month' => self::MONTH,
+            'year' => self::YEAR,
+            'amount' => 400,
+            'deduction_type' => 'تأخير',
+            'reason' => 'أضيف بعد الاعتماد',
+            'status' => 'approved',
+        ]);
+
+        $response = app(\App\Http\Controllers\Api\SalaryController::class)->recalculate($salary->id);
+        $payload = json_decode($response->getContent(), true);
+        $updated = $salary->fresh()->load('components');
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertTrue($payload['success']);
+        $this->assertSame($salary->id, $updated->id);
+        $this->assertSame('draft', $updated->status);
+        $this->assertNull($updated->approved_by_id);
+        $this->assertNull($updated->approval_notes);
+        $this->assertSame(400.0, (float) $updated->total_deductions);
+        $this->assertSame(4600.0, (float) $updated->net_salary);
+        $this->assertSame(1, $updated->components->where('component_type', 'deduction')->count());
+        $this->assertDatabaseHas('activity_logs', [
+            'model_type' => \App\Models\Salary::class,
+            'model_id' => $salary->id,
+            'action' => 'salary_recalculated',
+        ]);
+    }
+
+    public function test_salary_page_recalculation_refreshes_late_points_and_stale_salaries_cannot_be_approved_or_paid(): void
+    {
+        $employee = $this->makeEmployee(5000);
+        $salary = app(SalaryCalculationService::class)->calculate($employee, self::MONTH, self::YEAR);
+        $employee->update(['base_salary' => 6000]);
+        EmployeePoint::create([
+            'employee_id' => $employee->id,
+            'type' => 'credit',
+            'points' => 20,
+            'point_price' => 5,
+            'total_amount' => 100,
+            'reason' => 'نقاط أضيفت بعد حساب الراتب',
+            'month' => self::MONTH,
+            'year' => self::YEAR,
+        ]);
+        $controller = app(\App\Http\Controllers\Api\SalaryController::class);
+
+        $approve = $controller->approve(Request::create('/api/salaries/'.$salary->id.'/approve', 'POST'), $salary->id);
+        $this->assertSame(422, $approve->getStatusCode());
+        $this->assertSame('draft', $salary->fresh()->status);
+        $bulkApprove = $controller->bulkApprove(Request::create('/api/salaries/bulk-approve', 'POST', [
+            'salary_ids' => [$salary->id],
+        ]));
+        $this->assertSame(422, $bulkApprove->getStatusCode());
+
+        $recalculated = $controller->recalculate($salary->id);
+        $this->assertSame(200, $recalculated->getStatusCode());
+        $salary->refresh();
+        $this->assertSame(5000.0, (float) $salary->base_salary);
+        $this->assertSame(100.0, (float) $salary->total_points_credit);
+        $this->assertSame(5100.0, (float) $salary->net_salary);
+        $this->assertSame('draft', $salary->status);
+
+        EmployeePoint::create([
+            'employee_id' => $employee->id,
+            'type' => 'debit',
+            'points' => 4,
+            'point_price' => 5,
+            'total_amount' => 20,
+            'reason' => 'خصم نقاط بعد إعادة الحساب',
+            'month' => self::MONTH,
+            'year' => self::YEAR,
+        ]);
+        $salary->update(['status' => 'approved']);
+        $paid = $controller->pay(Request::create('/api/salaries/'.$salary->id.'/pay', 'POST'), $salary->id);
+        $this->assertSame(422, $paid->getStatusCode());
+        $this->assertNull($salary->fresh()->payment_date);
+        $this->assertSame('approved', $salary->fresh()->status);
+    }
+
+    public function test_paid_salary_cannot_be_recalculated(): void
+    {
+        $employee = $this->makeEmployee();
+        $salary = app(SalaryCalculationService::class)->calculate($employee, self::MONTH, self::YEAR);
+        $salary->update(['status' => 'paid', 'payment_date' => now()]);
+
+        $response = app(\App\Http\Controllers\Api\SalaryController::class)->recalculate($salary->id);
+        $this->assertSame(422, $response->getStatusCode());
+        $this->assertSame('paid', $salary->fresh()->status);
+
+        $this->expectException(\InvalidArgumentException::class);
+
+        app(SalaryCalculationService::class)->recalculateApproved($salary->fresh());
+    }
+
     public function test_every_deducted_penalty_day_is_logged_as_its_own_row(): void
     {
         $employee = $this->makeEmployee(6000);
@@ -215,5 +318,64 @@ class SalaryBreakdownConsistencyTest extends TestCase
         $this->assertSame(0, SalaryComponentLog::where('salary_id', $salary->id)
             ->where('component_type', 'attendance_deduction')->count());
         $this->assertEqualsWithDelta(5000.0, (float) $salary->net_salary, 0.01);
+    }
+
+    public function test_one_off_allowance_without_end_date_counts_only_in_its_own_month(): void
+    {
+        $employee = $this->makeEmployee(5000);
+
+        Allowance::create([
+            'employee_id'    => $employee->id,
+            'allowance_type' => 'بدل لمرة واحدة',
+            'amount'         => 250,
+            'start_date'     => '2026-09-01',
+            'recurring'      => false,
+            'status'         => 'active',
+        ]);
+
+        $breakdown = app(SalaryBreakdownService::class);
+
+        $this->assertSame(250.0, $breakdown->build($employee, 9, 2026)['additions']['allowances']);
+        $this->assertSame(0.0, $breakdown->build($employee, 10, 2026)['additions']['allowances']);
+    }
+
+    public function test_recurring_allowance_counts_in_every_month_after_its_start(): void
+    {
+        $employee = $this->makeEmployee(5000);
+
+        Allowance::create([
+            'employee_id'    => $employee->id,
+            'allowance_type' => 'بدل متكرر',
+            'amount'         => 250,
+            'start_date'     => '2026-09-01',
+            'recurring'      => true,
+            'status'         => 'active',
+        ]);
+
+        $breakdown = app(SalaryBreakdownService::class);
+
+        $this->assertSame(250.0, $breakdown->build($employee, 9, 2026)['additions']['allowances']);
+        $this->assertSame(250.0, $breakdown->build($employee, 10, 2026)['additions']['allowances']);
+    }
+
+    public function test_fixed_term_allowance_counts_in_each_month_it_covers(): void
+    {
+        $employee = $this->makeEmployee(5000);
+
+        Allowance::create([
+            'employee_id'    => $employee->id,
+            'allowance_type' => 'بدل وردية',
+            'amount'         => 300,
+            'start_date'     => '2026-09-10',
+            'end_date'       => '2026-10-05',
+            'recurring'      => false,
+            'status'         => 'active',
+        ]);
+
+        $breakdown = app(SalaryBreakdownService::class);
+
+        $this->assertSame(300.0, $breakdown->build($employee, 9, 2026)['additions']['allowances']);
+        $this->assertSame(300.0, $breakdown->build($employee, 10, 2026)['additions']['allowances']);
+        $this->assertSame(0.0, $breakdown->build($employee, 11, 2026)['additions']['allowances']);
     }
 }

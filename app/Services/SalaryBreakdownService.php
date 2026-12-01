@@ -9,6 +9,8 @@ use App\Models\Deduction;
 use App\Models\Employee;
 use App\Models\EmployeePoint;
 use App\Models\Incentive;
+use App\Models\Salary;
+use App\Models\SalaryComponentLog;
 use Carbon\Carbon;
 
 /**
@@ -56,12 +58,9 @@ class SalaryBreakdownService
             );
         }
 
-        $monthStart = Carbon::createFromDate($year, $month, 1)->startOfMonth();
-        $monthEnd   = $monthStart->copy()->endOfMonth();
         $allowances = Allowance::where('employee_id', $employee->id)
             ->where('status', 'active')
-            ->where('start_date', '<=', $monthEnd)
-            ->where(fn($q) => $q->whereNull('end_date')->orWhere('end_date', '>=', $monthStart))
+            ->forMonth($month, $year)
             ->orderBy('id')->get();
         $totalAllowances = (float) $allowances->sum('amount');
         foreach ($allowances as $allowance) {
@@ -297,6 +296,78 @@ class SalaryBreakdownService
             'net_salary'         => $net,
             'balances'           => abs(round(($gross - $ded) - $net, 2)) < 0.01,
         ];
+    }
+
+    /**
+     * Compare a saved salary with the current source rows before approval or payment.
+     *
+     * @return array<int, string>
+     */
+    public function mismatchedFields(Salary $salary): array
+    {
+        $salary->loadMissing(['employee', 'components']);
+        if (!$salary->employee) {
+            return ['employee'];
+        }
+
+        $employeeSnapshot = clone $salary->employee;
+        $employeeSnapshot->base_salary = $salary->base_salary;
+        $breakdown = $this->build($employeeSnapshot, (int) $salary->month, (int) $salary->year);
+        $totals = $this->reconcile($breakdown);
+        $expected = [
+            'base_salary' => $totals['base_salary'],
+            'gross_salary' => $totals['gross_salary'],
+            'total_incentives' => $breakdown['additions']['incentives'],
+            'total_allowances' => $breakdown['additions']['allowances'],
+            'total_commissions' => $breakdown['additions']['commissions'],
+            'total_deductions' => $totals['total_deductions'],
+            'total_advances' => $totals['advances'],
+            'total_violations' => $totals['violations'],
+            'total_points_credit' => $breakdown['additions']['points_credit'],
+            'total_points_debit' => $totals['points_debit'],
+            'net_salary' => $totals['net_salary'],
+        ];
+
+        $mismatches = [];
+        foreach ($expected as $field => $amount) {
+            if (abs((float) $salary->{$field} - (float) $amount) > 0.01) {
+                $mismatches[] = $field;
+            }
+        }
+
+        $expectedComponents = $this->normalizeComponents($breakdown['components']);
+        $savedComponents = $this->normalizeComponents($salary->components
+            ->map(fn (SalaryComponentLog $component) => [
+                'type' => $component->component_type,
+                'name' => $component->component_name,
+                'id' => $component->component_id,
+                'amount' => (float) $component->amount,
+                'reason' => $component->notes,
+            ])
+            ->all());
+        if ($savedComponents !== $expectedComponents) {
+            $mismatches[] = 'components';
+        }
+
+        return $mismatches;
+    }
+
+    private function normalizeComponents(array $components): array
+    {
+        $normalized = array_map(fn (array $component) => [
+            'type' => $component['type'],
+            'name' => $component['name'],
+            'id' => $component['id'],
+            'amount' => round((float) $component['amount'], 2),
+            'reason' => $component['reason'] ?? null,
+        ], $components);
+
+        usort($normalized, fn (array $left, array $right) => strcmp(
+            json_encode($left, JSON_UNESCAPED_UNICODE),
+            json_encode($right, JSON_UNESCAPED_UNICODE)
+        ));
+
+        return $normalized;
     }
 
     /**

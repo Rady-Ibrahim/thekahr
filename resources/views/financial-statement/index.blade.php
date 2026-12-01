@@ -184,7 +184,7 @@ async function loadStatement() {
         ? `<div class="alert alert-warning py-2 mb-0" style="font-size:.85rem">
                <i class="fas fa-triangle-exclamation me-1"></i>
                الراتب المحفوظ في كشف الرواتب (${money(s.salary_net)} ج.م) لا يطابق الأرقام الحالية.
-               يُرجى إعادة حساب رواتب شهر ${r.month}/${r.year} لتحديثه.
+               من شاشة الرواتب استخدم «إعادة الاحتساب»؛ سيعود الراتب لمسودة ويلزم اعتماده من جديد.
            </div>`
         : (s.salary_id ? `<div class="text-muted" style="font-size:.8rem"><i class="fas fa-circle-check text-success me-1"></i>مطابق لراتب محفوظ (${money(s.salary_net)} ج.م) - الحالة: ${salStatuses[s.salary_status] || '-'}</div>` : '');
 
